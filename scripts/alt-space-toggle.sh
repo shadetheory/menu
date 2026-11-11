@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Alt+Space singleton for the layer-shell menu.
 # Reads layer namespace and client map state. Dismisses a mapped menu, or
-# starts one --no-exec process. Does not edit Hyprland, does not call a
+# starts one --no-exec process (or explicitly opted-in --safe-apps). Does not edit Hyprland, does not call a
 # binder, and does not change stock Super+Space.
 #
 # HYPRCTL overrides the hyprctl binary (tests pass a mock).
@@ -11,6 +11,7 @@ set -euo pipefail
 
 NAMESPACE="omarchy-menu-rust"
 HYPRCTL="${HYPRCTL:-hyprctl}"
+MODE="--no-exec"
 
 if [[ -z "${PREFIX+x}" ]]; then
   PREFIX="${HOME}/.local/opt/omarchy-menu-rust"
@@ -20,13 +21,15 @@ for arg in "$@"; do
   case "$arg" in
     --prefix=*) PREFIX="${arg#--prefix=}"; PREFIX_FROM_FLAG=1 ;;
     -h|--help)
-      echo "Usage: scripts/alt-space-toggle.sh [--prefix=DIR]"
-      echo "Dismisses a mapped ${NAMESPACE} layer or client, or starts one --no-exec."
+      echo "Usage: scripts/alt-space-toggle.sh [--prefix=DIR] [--safe-apps]"
+      echo "Dismisses a mapped ${NAMESPACE} layer or client, or starts one --no-exec by default."
+      echo "--safe-apps opts into the menu's restricted desktop-app allowlist."
       echo "Does not bind keys. Stock Super+Space is not changed."
       exit 0
       ;;
-    --live|--exec|--run-guards|--safe-apps)
-      echo "refusing ${arg}: the toggle only starts --no-exec" >&2
+    --safe-apps) MODE="--safe-apps" ;;
+    --live|--exec|--run-guards)
+      echo "refusing ${arg}: the toggle supports only --no-exec or --safe-apps" >&2
       exit 2
       ;;
     *)
@@ -139,7 +142,7 @@ sys.exit(0 if found else 1)
 
 # Exact identity. A layer namespace by itself is not a process to signal.
 # /proc/PID/exe must be the installed binary's inode, the argv must be only
-# that path plus --no-exec, and the uid must be this user. The same checks
+# that path plus --no-exec or --safe-apps, and the uid must be this user. The same checks
 # run again after pidfd_open so a reused pid is not signaled.
 export TOGGLE_BIN_CANON="$BIN_CANON"
 export TOGGLE_UID="$(id -u)"
@@ -180,7 +183,7 @@ def matches(pid):
     if os.path.realpath(f"{proc}/exe") != canon:
         return False
     argv = argv_of(pid)
-    if argv is None or len(argv) != 2 or argv[1] != b"--no-exec":
+    if argv is None or len(argv) != 2 or argv[1] not in (b"--no-exec", b"--safe-apps"):
         return False
     try:
         arg0 = os.path.realpath(argv[0].decode())
@@ -267,7 +270,7 @@ if [[ "$mapped" == "1" ]]; then
 fi
 
 python3 -c 'import os, sys
-bin_path, pidfile = sys.argv[1], sys.argv[2]
+bin_path, pidfile, mode = sys.argv[1:]
 read_fd, write_fd = os.pipe()
 if os.fork() > 0:
     os.close(write_fd)
@@ -285,8 +288,8 @@ devnull = os.open(os.devnull, os.O_RDWR)
 os.dup2(devnull, 0)
 os.dup2(devnull, 1)
 os.dup2(devnull, 2)
-os.execv(bin_path, [bin_path, "--no-exec"])
-' "$BIN" "$pidfile" >/dev/null 2>&1 &
+os.execv(bin_path, [bin_path, mode])
+' "$BIN" "$pidfile" "$MODE" >/dev/null 2>&1 &
 wait "$!" || true
 child=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -300,5 +303,5 @@ if [[ ! "$child" =~ ^[0-9]+$ ]]; then
   echo "omarchy-menu-rust: the menu process did not record a pid" >&2
   exit 1
 fi
-echo "omarchy-menu-rust: started ${child} --no-exec" >&2
+echo "omarchy-menu-rust: started ${child} ${MODE}" >&2
 exit 0

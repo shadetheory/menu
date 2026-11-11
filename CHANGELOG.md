@@ -2,6 +2,16 @@
 
 Record completed changes here with their reasons and evidence. Future work and priority belong in [the roadmap](docs/roadmap.md). Dates are work dates, not release claims. Entries below reconstruct the current session from the working tree and recorded checks; earlier history remains in git.
 
+## 2026-11-08 — R18: installed app search launches Firestorm
+
+**Why:** Jordan asked for ordinary app launching ahead of more recall work. Typing `fire` should show Firestorm with its icon and purpose, and one Enter should open it.
+
+**Changed:** Desktop results rank ahead of stock matches and carry the desktop comment. Straight-alpha PNGs are premultiplied and fitted to 32 px beside the title. Firestorm's desktop id is on the existing `--safe-apps` allowlist, and a bare `%u` is omitted when no URL is selected. The toggle still defaults to `--no-exec` and accepts an explicit `--safe-apps`. Installed `0.1.0-app-launcher-20261108` under the existing prefix and kept `0.1.0-fetch-planner-20261107`. Alt+Space now runs `toggle-demo --safe-apps`. The previous binding file was copied beside it before the edit.
+
+**Verification:** `cargo fmt --check`, 72 unit tests, 2 integration tests, and Clippy with warnings denied passed. Release binary SHA-256 `2f2def49f5c6ab086e8f44c012213376a6d5e1a26adf5644c1f96f558771cdba`. On Thor, `toggle-demo --safe-apps` opened the layer from that version. Typed `fire` reached the menu. The first row was Firestorm Viewer (os), subtitle "Client for accessing 3D virtual worlds", with the installed icon on the row. Enter closed the menu and started Firestorm 7.2.5.81788 (`do-not-directly-run-firestorm-os`). That viewer was closed after the window appeared. `hyprctl reload` reported no config errors. The live Alt+Space description is "Omarchy Rust menu (toggle, safe-apps)".
+
+**Limits:** The physical Alt+Space key was not pressed; the check called the toggle and typed with `wtype`. Other desktop apps stay dry-run. Firefox guard rows still show as unavailable. This is the installed feature branch, not a merge to `master`.
+
 ## 2026-11-07 — R01/R16: install current local menu
 
 **Why:** Jordan requested updating the installed menu to match the project work.

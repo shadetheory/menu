@@ -4,6 +4,10 @@ Updated: 2026-11-07. Priority is the current engineering sequence based on Jorda
 
 Every future task belongs here or in a linked issue with an owning row. Acceptance evidence, not code existence, determines completion. Local issue files are drafts, not published GitHub issues.
 
+## Current first acceptance case — R18
+
+2026-11-08: Jordan prioritizes ordinary app launching ahead of further recall/planner work. P0. Installed and checked on Thor the same day: `fire` shows Firestorm Viewer (os) first, with its icon and desktop comment, and one Enter starts the installed viewer. The toggle default remains `--no-exec`; Alt+Space passes `--safe-apps`. Physical Alt+Space was not pressed. See the 2026-11-08 changelog entry. Depends on desktop discovery and restricted app admission; does not depend on model retrieval.
+
 | Order / ID | Priority / status | Work and reason | Depends on | Done when |
 |---|---|---|---|---|
 | 1 / R00 | P0 / documented | Shared repo brain, upkeep instructions, decision log, and ordered backlog; preserve context between workers. | None | Docs linked and reviewed; subsequent changes follow [AGENTS.md](../AGENTS.md). Ongoing maintenance has no final completion date. Optional HTML-diagram fit repair remains; the GitHub Mermaid view is available. |
@@ -29,6 +33,7 @@ Every future task belongs here or in a linked issue with an owning row. Acceptan
 
 ## Priority changes
 
+- 2026-11-08: R18 app launching is the installed acceptance case. Recall signoff (R01, R02, R03A) stays open and is no longer the first thing in the way of opening an installed app.
 - 2026-11-07: Jordan said continue after prioritizing one local-model fetch loop. Implemented an opt-in R16 prototype while retaining R03A as the release gate. No installed configuration is enabled by this source change.
 
 - 2026-11-07: Jordan requested pushing all project work for orb continuation. Split R03 (share a reproducible branch now) from R03A (core acceptance); publication no longer waits on native signoff. Added R15 for actual orb readiness.

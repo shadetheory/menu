@@ -15,7 +15,7 @@ use crate::recall_ui::{Stage as WorkStage, WorkUi, TOPICS};
 use crate::theme;
 use fontdue::Font;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tiny_skia::{Color, Pixmap};
 use winit::dpi::LogicalSize;
@@ -91,6 +91,7 @@ struct Row {
     id: String,
     title: String,
     hint: String,
+    icon: String,
     verb: String,
     panel: String,
     action: String,
@@ -417,7 +418,7 @@ impl Model {
                 .cmp(&search_score(&self.menu, b, query))
                 .then(a.order.cmp(&b.order))
         });
-        let mut rows: Vec<Row> = if !hits.is_empty() {
+        let rows: Vec<Row> = if !hits.is_empty() {
             hits.into_iter()
                 .take(40)
                 .map(|entry| self.row_for(entry, false))
@@ -440,16 +441,34 @@ impl Model {
                 .map(|entry| self.row_for(entry, true))
                 .collect()
         };
-        let needle = query.to_lowercase();
-        for app in &self.app_rows {
-            if app.title.to_lowercase().contains(&needle)
-                || app.hint.to_lowercase().contains(&needle)
-            {
-                rows.push(app.clone());
+        let mut apps: Vec<(usize, &Row)> = self
+            .app_rows
+            .iter()
+            .filter_map(|app| app_match_rank(app, query).map(|rank| (rank, app)))
+            .collect();
+        apps.sort_by(|(rank_a, a), (rank_b, b)| {
+            a.unavailable
+                .cmp(&b.unavailable)
+                .then(rank_a.cmp(rank_b))
+                .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then(a.desktop_id.cmp(&b.desktop_id))
+        });
+        let mut seen = std::collections::BTreeSet::new();
+        let mut result = Vec::new();
+        for (_, app) in apps {
+            if seen.insert(app.key()) {
+                result.push(app.clone());
             }
         }
-        rows.truncate(40);
-        rows
+        for row in rows {
+            if result.len() == 40 {
+                break;
+            }
+            if seen.insert(row.key()) {
+                result.push(row);
+            }
+        }
+        result
     }
 
     fn shortcut_rows(&self) -> Vec<Row> {
@@ -1434,6 +1453,7 @@ fn listed_row(item: providers::ListedRow, no_exec: bool, live: bool, safe_apps: 
         id: item.desktop_id.clone(),
         title: item.title,
         hint,
+        icon: item.icon,
         verb,
         desktop_id: item.desktop_id,
         desktop_file: item.desktop_file,
@@ -1445,6 +1465,171 @@ fn listed_row(item: providers::ListedRow, no_exec: bool, live: bool, safe_apps: 
         terminal: item.terminal,
         ..Row::default()
     }
+}
+
+fn app_match_rank(app: &Row, query: &str) -> Option<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let name = app.title.to_lowercase();
+    if name == needle {
+        Some(0)
+    } else if name.starts_with(&needle) {
+        Some(1)
+    } else if name
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| word.starts_with(&needle))
+    {
+        Some(2)
+    } else if name.contains(&needle) {
+        Some(3)
+    } else if app.hint.to_lowercase().contains(&needle) {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+fn cached_icon(icon: &str) -> Option<std::sync::Arc<Pixmap>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().ok()?.get(icon).cloned() {
+        return found;
+    }
+    let decoded = resolve_icon_file(icon)
+        .and_then(|path| decode_icon(&path))
+        .and_then(|pixmap| fit_icon(&pixmap, 32))
+        .map(Arc::new);
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(icon.to_string(), decoded.clone());
+    }
+    decoded
+}
+
+fn resolve_icon_file(icon: &str) -> Option<PathBuf> {
+    let path = Path::new(icon);
+    let permitted = [
+        "/usr/share/icons",
+        "/usr/local/share/icons",
+        "/usr/share/pixmaps",
+        "/usr/local/share/pixmaps",
+    ];
+    if path.is_absolute() {
+        let roots: Vec<PathBuf> = permitted.iter().map(PathBuf::from).collect();
+        return icon_file_under(path, &roots);
+    }
+    if icon.is_empty() || icon.contains('/') || icon.contains('\\') || icon == "." || icon == ".." {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(home) = std::env::var_os("XDG_DATA_HOME") {
+        roots.push(PathBuf::from(home).join("icons"));
+    }
+    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        roots.extend(std::env::split_paths(&dirs).map(|dir| dir.join("icons")));
+    }
+    roots.extend([
+        PathBuf::from("/usr/share/icons"),
+        PathBuf::from("/usr/local/share/icons"),
+    ]);
+    let names = if icon.ends_with(".png") {
+        vec![icon.to_string()]
+    } else {
+        vec![format!("{icon}.png")]
+    };
+    for root in roots {
+        for theme in ["hicolor", "Adwaita", ""] {
+            for size in ["512x512", "256x256", "128x128", "scalable"] {
+                for name in &names {
+                    let candidate = if theme.is_empty() {
+                        root.join(size).join("apps").join(name)
+                    } else {
+                        root.join(theme).join(size).join("apps").join(name)
+                    };
+                    if let Some(file) = icon_file_under(&candidate, std::slice::from_ref(&root)) {
+                        return Some(file);
+                    }
+                }
+            }
+        }
+        for name in &names {
+            let candidate = root.parent().unwrap_or(&root).join("pixmaps").join(name);
+            let pixmaps = root.parent().unwrap_or(&root).join("pixmaps");
+            if let Some(file) = icon_file_under(&candidate, std::slice::from_ref(&pixmaps)) {
+                return Some(file);
+            }
+        }
+    }
+    None
+}
+
+fn icon_file_under(candidate: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let file = std::fs::canonicalize(candidate).ok()?;
+    roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| file.starts_with(root))
+        .then_some(file)
+}
+
+fn decode_icon(path: &Path) -> Option<Pixmap> {
+    let mut decoder = png::Decoder::new(std::fs::File::open(path).ok()?);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    if reader.info().width > 2048 || reader.info().height > 2048 {
+        return None;
+    }
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let mut pixmap = Pixmap::new(info.width, info.height)?;
+    for (src, dst) in buffer[..info.buffer_size()]
+        .chunks(4)
+        .zip(pixmap.pixels_mut())
+    {
+        let [red, green, blue, alpha] = src else {
+            return None;
+        };
+        // Desktop PNGs are straight alpha. PremultipliedColorU8 rejects
+        // channels above alpha, which dropped ordinary icons such as Firestorm.
+        let (red, green, blue) = (
+            premultiply(*red, *alpha),
+            premultiply(*green, *alpha),
+            premultiply(*blue, *alpha),
+        );
+        *dst = tiny_skia::PremultipliedColorU8::from_rgba(red, green, blue, *alpha)?;
+    }
+    Some(pixmap)
+}
+
+fn premultiply(channel: u8, alpha: u8) -> u8 {
+    ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8
+}
+
+fn fit_icon(icon: &Pixmap, size: u32) -> Option<Pixmap> {
+    let width = icon.width() as f32;
+    let height = icon.height() as f32;
+    if width == 0.0 || height == 0.0 {
+        return None;
+    }
+    let scale = (size as f32 / width).min(size as f32 / height);
+    let mut fitted = Pixmap::new(size, size)?;
+    // Scale at the origin. A non-zero destination plus this scale would also
+    // shrink the position, which parked the Firestorm mark in the search field.
+    fitted.draw_pixmap(
+        0,
+        0,
+        icon.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::from_scale(scale, scale),
+        None,
+    );
+    Some(fitted)
 }
 
 fn accept_activation(repeat: bool) -> bool {
@@ -1728,6 +1913,8 @@ fn paint_model(model: &Model, width: u32, height: u32) -> Pixmap {
     if !side_open(model) {
         for (i, row) in rows.iter().enumerate().skip(start).take(fit) {
             let y = top + (i - start) as f32 * row_h;
+            let has_icon = cached_icon(&row.icon).is_some();
+            let title_x = if has_icon { 96.0 } else { TITLE_X };
             if i == model.cursor {
                 stroke_rect(
                     &mut pixmap,
@@ -1738,15 +1925,29 @@ fn paint_model(model: &Model, width: u32, height: u32) -> Pixmap {
                     color(text.0, text.1, text.2, 255),
                 );
             }
-            draw_text(
-                &mut pixmap,
-                &font,
-                &clip(&font, &row.verb, theme.hint_px(), TITLE_X - VERB_X - 12.0),
-                VERB_X,
-                y + 30.0,
-                theme.hint_px(),
-                text,
-            );
+            if has_icon {
+                if let Some(icon) = cached_icon(&row.icon) {
+                    let icon_y = y as i32 + ((row_h - ROW_PAD - icon.height() as f32) / 2.0) as i32;
+                    pixmap.draw_pixmap(
+                        48,
+                        icon_y,
+                        icon.as_ref().as_ref(),
+                        &tiny_skia::PixmapPaint::default(),
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
+                }
+            } else {
+                draw_text(
+                    &mut pixmap,
+                    &font,
+                    &clip(&font, &row.verb, theme.hint_px(), TITLE_X - VERB_X - 12.0),
+                    VERB_X,
+                    y + 30.0,
+                    theme.hint_px(),
+                    text,
+                );
+            }
             draw_text(
                 &mut pixmap,
                 &font,
@@ -1754,9 +1955,9 @@ fn paint_model(model: &Model, width: u32, height: u32) -> Pixmap {
                     &font,
                     &row.title,
                     theme.list_px(),
-                    list_w - (TITLE_X - 20.0),
+                    list_w - (title_x - 20.0),
                 ),
-                TITLE_X,
+                title_x,
                 y + 22.0,
                 theme.list_px(),
                 text,
@@ -1764,8 +1965,8 @@ fn paint_model(model: &Model, width: u32, height: u32) -> Pixmap {
             draw_text(
                 &mut pixmap,
                 &font,
-                &clip(&font, &row.hint, theme.hint_px(), list_w - (TITLE_X - 20.0)),
-                TITLE_X,
+                &clip(&font, &row.hint, theme.hint_px(), list_w - (title_x - 20.0)),
+                title_x,
                 y + 40.0,
                 theme.hint_px(),
                 muted,
@@ -3055,7 +3256,14 @@ mod tests {
         assert!(!model.rows().iter().any(|row| row.title == "Broken"));
         let verbs: Vec<String> = model.rows().iter().map(|row| row.verb.clone()).collect();
         assert!(verbs.iter().any(|verb| verb == "Open"));
-        assert!(verbs.iter().any(|verb| verb.contains("Run")));
+        assert!(!verbs.iter().any(|verb| verb.contains("Run")));
+        let app_rows = model.rows();
+        let bare = app_rows
+            .iter()
+            .find(|row| row.title == "Needs Arg")
+            .unwrap();
+        assert_eq!(bare.argv, vec![script.to_string_lossy().into_owned()]);
+        assert!(bare.input_at.is_none());
 
         model.cursor = model
             .rows()
@@ -3108,23 +3316,11 @@ mod tests {
             .iter()
             .position(|row| row.title == "Needs Arg")
             .unwrap();
-        assert!(model.rows()[model.cursor].verb.contains("Run"));
-        model.activate();
-        assert!(matches!(
-            model.view,
-            View::Input {
-                purpose: InputPurpose::Command { .. },
-                ..
-            }
-        ));
-        model.activate();
-        assert!(model.status.contains("empty"));
-        assert!(matches!(model.view, View::Input { .. }));
-        if let View::Input { buffer, .. } = &mut model.view {
-            buffer.push_str("hello");
-        }
+        assert_eq!(model.rows()[model.cursor].verb, "Open");
+        assert!(model.rows()[model.cursor].input_at.is_none());
         let _ = std::fs::remove_file(&marker);
         model.activate();
+
         let start = std::time::Instant::now();
         written.clear();
         while start.elapsed() < std::time::Duration::from_secs(2) {
@@ -3134,7 +3330,8 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(written, "hello\n");
+        assert_eq!(written, "\n");
+        assert!(model.should_close);
 
         let mut risky = Model::new(stock_menu(), true);
         risky.query = "About".into();
@@ -3873,6 +4070,7 @@ mod tests {
             providers::ListedRow {
                 title: "Flea".into(),
                 hint: "Desktop entry. One Enter opens it.".into(),
+                icon: String::new(),
                 desktop_id: "com.thisisgm.flea.desktop".into(),
                 desktop_file: desktop.clone(),
                 argv: vec![exec_link.to_string_lossy().into_owned(), "--gui".into()],
@@ -3891,6 +4089,7 @@ mod tests {
             providers::ListedRow {
                 title: "Flea".into(),
                 hint: "Desktop entry. One Enter opens it.".into(),
+                icon: String::new(),
                 desktop_id: "com.thisisgm.flea.desktop".into(),
                 desktop_file: user_desktop,
                 argv: vec!["flea".into(), "--gui".into()],
@@ -4031,6 +4230,7 @@ mod tests {
             providers::ListedRow {
                 title: "Flea".into(),
                 hint: "Desktop entry. One Enter opens it.".into(),
+                icon: String::new(),
                 desktop_id: "com.thisisgm.flea.desktop".into(),
                 desktop_file: dir.join("usr/share/applications/com.thisisgm.flea.desktop"),
                 argv: vec!["flea".into(), "--gui".into()],
@@ -4063,5 +4263,64 @@ mod tests {
         assert!(!mark.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_search_ranks_name_before_description_and_stock() {
+        let exact = Row {
+            title: "Fire".into(),
+            ..Row::default()
+        };
+        let prefix = Row {
+            title: "Firestorm Viewer".into(),
+            ..Row::default()
+        };
+        let word = Row {
+            title: "Viewer Firestorm".into(),
+            ..Row::default()
+        };
+        let substring = Row {
+            title: "Wildfire".into(),
+            ..Row::default()
+        };
+        let description = Row {
+            title: "Viewer".into(),
+            hint: "Fire client".into(),
+            ..Row::default()
+        };
+        assert_eq!(app_match_rank(&exact, "fire"), Some(0));
+        assert_eq!(app_match_rank(&prefix, "fire"), Some(1));
+        assert_eq!(app_match_rank(&word, "fire"), Some(2));
+        assert_eq!(app_match_rank(&substring, "fire"), Some(3));
+        assert_eq!(app_match_rank(&description, "fire"), Some(4));
+        assert_eq!(app_match_rank(&description, "missing"), None);
+    }
+
+    #[test]
+    fn png_icon_decoder_loads_bounded_pixmap() {
+        let path = std::env::temp_dir().join(format!("omr-icon-{}.png", std::process::id()));
+        let pixmap = Pixmap::new(3, 2).unwrap();
+        write_png(&path, &pixmap).unwrap();
+        let decoded = decode_icon(&path).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (3, 2));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn straight_alpha_png_icon_decodes() {
+        let path = std::env::temp_dir().join(format!("omr-straight-{}.png", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = png::Encoder::new(file, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255, 0, 0, 128]).unwrap();
+        drop(writer);
+        let decoded = decode_icon(&path).unwrap();
+        let pixel = decoded.pixels()[0];
+        assert_eq!(pixel.alpha(), 128);
+        assert!(pixel.red() <= pixel.alpha());
+        assert!(pixel.red() > 0);
+        let _ = std::fs::remove_file(path);
     }
 }

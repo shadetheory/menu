@@ -232,6 +232,19 @@ done < "$starts"
 [[ "$live_n" -eq 1 ]] || fail "concurrent toggles left $live_n processes"
 kill -TERM "$(tail -n 1 "$starts")" 2>/dev/null || true
 
+# Explicit safe-apps starts exactly that mode and retains owned-process dismissal.
+MOCK_LAYERS="$empty" MOCK_CLIENTS="$clients_empty" bash "$TOGGLE" --prefix="$prefix" --safe-apps
+sleep 0.1
+pid=$(tail -n 1 "$starts")
+python3 - "$pid" <<'PY'
+import sys
+args = open(f"/proc/{sys.argv[1]}/cmdline", "rb").read().rstrip(b"\0").split(b"\0")
+assert len(args) == 2 and args[1] == b"--safe-apps", args
+PY
+MOCK_LAYERS="$mapped" MOCK_CLIENTS="$clients_empty" bash "$TOGGLE" --prefix="$prefix" --safe-apps
+sleep 0.3
+alive "$pid" && fail "safe-apps toggle did not dismiss its process"
+
 # Checksum mismatch refuses to start.
 mkdir -p "$prefix/current/share"
 printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  bin/omarchy-menu-rust" > "$prefix/current/share/SHA256SUMS"
@@ -249,8 +262,5 @@ bash "$TOGGLE" --prefix="$prefix" --exec || rc=$?
 rc=0
 bash "$TOGGLE" --prefix="$prefix" --run-guards || rc=$?
 [[ "$rc" -eq 2 ]] || fail "toggle accepted --run-guards"
-rc=0
-bash "$TOGGLE" --prefix="$prefix" --safe-apps || rc=$?
-[[ "$rc" -eq 2 ]] || fail "toggle accepted --safe-apps"
 
 echo "ok toggle"

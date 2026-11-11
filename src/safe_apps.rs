@@ -38,7 +38,13 @@ pub const SAFE_APPS: &[SafeApp] = &[
         desktop_id: "cursor.desktop",
         program: "/usr/share/cursor/cursor",
         args: &[],
-        provenance: "Desktop file /usr/share/applications/cursor.desktop. Executable /usr/share/cursor/cursor from the 2026-11-06 desktop Exec. A different local wrapper is not this path. %F does not match.",
+        provenance: "Desktop file /usr/share/applications/cursor.desktop. Executable /usr/share/cursor/cursor from the 2026-11-06 desktop Exec. A different local wrapper is not this path.",
+    },
+    SafeApp {
+        desktop_id: "firestorm-os.desktop",
+        program: "/usr/bin/firestorm-os",
+        args: &[],
+        provenance: "Desktop file /usr/share/applications/firestorm-os.desktop. Exec firestorm-os %u resolves to the packaged /usr/bin/firestorm-os wrapper; standalone %u is optional when no URL is selected. Wrapper starts /opt/firestorm-os/firestorm.",
     },
 ];
 
@@ -229,6 +235,18 @@ mod tests {
         let mut perms = fs::metadata(path).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[test]
+    fn firestorm_is_an_explicit_bare_app_allowlist_entry() {
+        let app = SAFE_APPS
+            .iter()
+            .find(|app| app.desktop_id == "firestorm-os.desktop")
+            .unwrap();
+        assert_eq!(app.program, "/usr/bin/firestorm-os");
+        assert!(app.args.is_empty());
+        assert!(app.provenance.contains("firestorm-os.desktop"));
+        assert!(app.provenance.contains("%u is optional"));
     }
 
     #[test]

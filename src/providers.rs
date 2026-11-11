@@ -23,6 +23,7 @@ pub enum ProviderKind {
 pub struct ListedRow {
     pub title: String,
     pub hint: String,
+    pub icon: String,
     /// Desktop filename, such as `cursor.desktop`. Empty for commands.
     pub desktop_id: String,
     /// Path of the scanned desktop file. Empty for commands.
@@ -77,14 +78,16 @@ pub fn discover_apps(dirs: &[PathBuf], terminal: &[String]) -> Listed {
         .map(|app| {
             let unavailable = app.unavailable.is_some();
             let hint = app.unavailable.clone().unwrap_or_else(|| {
-                if app.terminal {
+                if !app.comment.is_empty() {
+                    app.comment.clone()
+                } else if !app.generic_name.is_empty() {
+                    app.generic_name.clone()
+                } else if app.terminal {
                     "Terminal application. The configured terminal argv is used. No shell.".into()
                 } else if app.input_at.is_some() {
                     "Needs one argument. Nothing runs until that text is confirmed.".into()
-                } else if app.comment.is_empty() {
-                    "Desktop entry. One Enter opens it.".into()
                 } else {
-                    app.comment
+                    "Desktop entry. One Enter opens it.".into()
                 }
             });
             let own = app
@@ -95,6 +98,7 @@ pub fn discover_apps(dirs: &[PathBuf], terminal: &[String]) -> Listed {
                 dangerous: own.is_some_and(|program| crate::dispatch::is_dangerous(program)),
                 title: app.name,
                 hint,
+                icon: app.icon,
                 desktop_id: app.desktop_id,
                 desktop_file: app.desktop_file,
                 input_at: app.input_at,
@@ -136,6 +140,7 @@ pub fn discover_commands(dirs: &[PathBuf]) -> Listed {
             let dangerous = crate::dispatch::is_dangerous(name);
             rows.push(ListedRow {
                 title: name.to_string(),
+                icon: String::new(),
                 hint: if dangerous {
                     "Dangerous command. Cancel is the default.".into()
                 } else {
@@ -164,6 +169,7 @@ pub fn unavailable_list(kind: &ProviderKind) -> Listed {
     Listed {
         rows: vec![ListedRow {
             title: format!("{name} unavailable"),
+            icon: String::new(),
             hint: format!(
                 "{name} is not connected in this menu. Nothing was changed. The stock menu remains the fallback."
             ),
@@ -247,6 +253,27 @@ mod tests {
         let fonts = unavailable_list(&ProviderKind::Fonts);
         assert!(fonts.rows[0].unavailable);
         assert!(fonts.rows[0].argv.is_empty());
+    }
+
+    #[test]
+    fn app_results_keep_icon_and_description_fallback() {
+        let dir = std::env::temp_dir().join(format!("omr-app-meta-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("sample.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Sample Viewer\nGenericName=Virtual world client\nExec=/usr/bin/true\nIcon=sample-icon\n",
+        )
+        .unwrap();
+        let listed = discover_apps(std::slice::from_ref(&dir), &[]);
+        let app = listed
+            .rows
+            .iter()
+            .find(|row| row.title == "Sample Viewer")
+            .unwrap();
+        assert_eq!(app.hint, "Virtual world client");
+        assert_eq!(app.icon, "sample-icon");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

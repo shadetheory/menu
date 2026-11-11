@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub struct DesktopApp {
     pub name: String,
     pub comment: String,
+    pub generic_name: String,
+    pub icon: String,
     /// Filename only, for example `cursor.desktop`. Shortcut rows match this exactly.
     pub desktop_id: String,
     pub desktop_file: PathBuf,
@@ -62,7 +64,8 @@ pub fn scan_app_dirs_with(dirs: &[PathBuf], terminal: &[String]) -> DesktopScan 
                 continue;
             }
             match load_desktop(&path, terminal) {
-                Ok(Load::App(mut app)) => {
+                Ok(Load::App(app)) => {
+                    let mut app = *app;
                     app.desktop_id = id;
                     scan.apps.push(app);
                 }
@@ -77,7 +80,7 @@ pub fn scan_app_dirs_with(dirs: &[PathBuf], terminal: &[String]) -> DesktopScan 
 }
 
 enum Load {
-    App(DesktopApp),
+    App(Box<DesktopApp>),
     Skip,
 }
 
@@ -104,20 +107,22 @@ fn load_desktop(path: &Path, terminal: &[String]) -> Result<Load, LoadError> {
     match desktop_visibility(&fields, &current_desktops()) {
         Visibility::Skip => return Ok(Load::Skip),
         Visibility::Unavailable(reason) => {
-            return Ok(Load::App(DesktopApp {
+            return Ok(Load::App(Box::new(DesktopApp {
                 name: fields
                     .get("Name")
                     .cloned()
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| "desktop entry".into()),
                 comment: String::new(),
+                generic_name: String::new(),
+                icon: fields.get("Icon").cloned().unwrap_or_default(),
                 desktop_id: String::new(),
                 desktop_file: path.to_path_buf(),
                 argv: Vec::new(),
                 input_at: None,
                 terminal: false,
                 unavailable: Some(reason),
-            }));
+            })));
         }
         Visibility::Show => {}
     }
@@ -133,20 +138,13 @@ fn load_desktop(path: &Path, terminal: &[String]) -> Result<Load, LoadError> {
         .ok_or(LoadError::Malformed)?;
     let icon = fields.get("Icon").map(String::as_str).unwrap_or("");
     let comment = fields.get("Comment").cloned().unwrap_or_default();
+    let generic_name = fields.get("GenericName").cloned().unwrap_or_default();
     let parsed =
         parse_exec(exec, name, &path.to_string_lossy(), icon).map_err(|_| LoadError::Malformed)?;
     let mut unavailable = None;
     let mut argv = parsed.argv;
     let mut input_at = parsed.input_at;
     let is_terminal = flag(&fields, "Terminal");
-    if parsed.unsupported_list {
-        unavailable = Some(
-            "A list of files or URLs (%F or %U) is not supported. This entry was not opened."
-                .into(),
-        );
-        argv.clear();
-        input_at = None;
-    }
     if is_terminal && terminal.is_empty() {
         unavailable = Some(
             "Terminal application. No terminal argv is configured, so this row does not launch it."
@@ -164,9 +162,11 @@ fn load_desktop(path: &Path, terminal: &[String]) -> Result<Load, LoadError> {
             ));
         }
     }
-    Ok(Load::App(DesktopApp {
+    Ok(Load::App(Box::new(DesktopApp {
         name: name.to_string(),
         comment,
+        generic_name,
+        icon: fields.get("Icon").cloned().unwrap_or_default(),
         desktop_id: String::new(),
         desktop_file: path.to_path_buf(),
         argv: if unavailable.is_some() {
@@ -181,7 +181,7 @@ fn load_desktop(path: &Path, terminal: &[String]) -> Result<Load, LoadError> {
         },
         terminal: is_terminal,
         unavailable,
-    }))
+    })))
 }
 
 fn flag(fields: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
@@ -253,17 +253,13 @@ pub fn parse_desktop_entry(text: &str) -> Option<std::collections::BTreeMap<Stri
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedExec {
     pub argv: Vec<String>,
-    /// Index where one typed file or URL argument is inserted. `%f` and `%u` only.
+    /// Desktop file/URL codes are optional launch arguments and are omitted when no selection exists.
     pub input_at: Option<usize>,
-    /// `%F` and `%U` are a list. This menu does not expand a list.
-    pub unsupported_list: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Field {
     Drop,
-    Input,
-    List,
     Name,
     Desktop,
     Percent,
@@ -283,8 +279,7 @@ pub fn parse_exec(
     let mut quoted = false;
     let mut escape = false;
     let mut started = false;
-    let mut input_at = None;
-    let mut unsupported_list = false;
+    let input_at = None;
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
@@ -340,32 +335,6 @@ pub fn parse_exec(
                         continue;
                     }
                 }
-                Field::List => {
-                    unsupported_list = true;
-                    if alone {
-                        i += 2;
-                        finish_arg(&mut args, &mut current, false)?;
-                        while chars.get(i).is_some_and(|next| next.is_whitespace()) {
-                            i += 1;
-                        }
-                        started = false;
-                        continue;
-                    }
-                }
-                Field::Input => {
-                    if input_at.is_none() {
-                        input_at = Some(if alone { args.len() } else { usize::MAX });
-                    }
-                    if alone {
-                        i += 2;
-                        finish_arg(&mut args, &mut current, false)?;
-                        while chars.get(i).is_some_and(|next| next.is_whitespace()) {
-                            i += 1;
-                        }
-                        started = false;
-                        continue;
-                    }
-                }
                 Field::Icon => {
                     if !alone {
                         return Err("icon field code must be its own argument".into());
@@ -410,16 +379,9 @@ pub fn parse_exec(
     if args.is_empty() || args.iter().any(|arg| arg.is_empty() || arg.contains('\0')) {
         return Err("empty exec".into());
     }
-    if input_at == Some(usize::MAX) {
-        input_at = Some(args.len());
-    }
-    if input_at == Some(0) {
-        input_at = Some(1);
-    }
     Ok(ParsedExec {
         argv: args,
-        input_at: if unsupported_list { None } else { input_at },
-        unsupported_list,
+        input_at,
     })
 }
 
@@ -441,8 +403,7 @@ fn field_code(code: char) -> Result<Field, String> {
         'c' => Ok(Field::Name),
         'k' => Ok(Field::Desktop),
         'i' => Ok(Field::Icon),
-        'f' | 'u' => Ok(Field::Input),
-        'F' | 'U' => Ok(Field::List),
+        'f' | 'u' | 'F' | 'U' => Ok(Field::Drop),
         'd' | 'D' | 'n' | 'N' | 'v' | 'm' => Ok(Field::Drop),
         other => Err(format!("unknown field code %{other}")),
     }
@@ -607,7 +568,7 @@ mod tests {
             "",
         )
         .unwrap();
-        assert_eq!(args.input_at, Some(2));
+        assert_eq!(args.input_at, None);
         assert_eq!(
             args.argv,
             vec![
@@ -621,14 +582,14 @@ mod tests {
         assert!(parse_exec("demo a;rm", "Demo", "x", "").is_err());
         assert!(parse_exec("demo $(reboot)", "Demo", "x", "").is_err());
         let list = parse_exec("app %F", "App", "x", "").unwrap();
-        assert!(list.unsupported_list);
+        assert_eq!(list.argv, vec!["app"]);
         assert!(list.input_at.is_none());
         let quoted_code = parse_exec("demo \"%f\"", "Demo", "x", "").unwrap();
         assert_eq!(quoted_code.argv, vec!["demo".to_string(), "%f".to_string()]);
         assert!(quoted_code.input_at.is_none());
         let dropped = parse_exec("firefox %u", "Firefox", "x", "").unwrap();
         assert_eq!(dropped.argv, vec!["firefox".to_string()]);
-        assert_eq!(dropped.input_at, Some(1));
+        assert_eq!(dropped.input_at, None);
         let icon = parse_exec("demo %i", "Demo", "x", "demo-icon").unwrap();
         assert!(icon.input_at.is_none());
         assert_eq!(
@@ -686,7 +647,7 @@ mod tests {
         assert!(scan
             .apps
             .iter()
-            .any(|app| app.name == "Good" && app.argv == vec!["good"] && app.input_at == Some(1)));
+            .any(|app| app.name == "Good" && app.argv == vec!["good"] && app.input_at.is_none()));
         assert!(scan
             .apps
             .iter()
@@ -734,7 +695,7 @@ mod tests {
                 "editor".to_string()
             ]
         );
-        assert_eq!(app.input_at, Some(3));
+        assert_eq!(app.input_at, None);
         assert!(parse_terminal_argv("bash -c editor").is_err());
         assert!(parse_terminal_argv("ghostty -e $(id)").is_err());
         assert_eq!(

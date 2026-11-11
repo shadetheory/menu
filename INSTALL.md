@@ -56,7 +56,7 @@ The Wayland surface namespace is `omarchy-menu-rust` (`share/layer-namespace.txt
 
 `scripts/launch-menu.sh` execs the installed binary with `--no-exec` and refuses `--live`, `--exec`, and `--run-guards`. The installer copies the helper to `$PREFIX/versions/<version>/bin/toggle-demo` and atomically points the stable path `$PREFIX/bin/toggle-demo` at that file. An existing Alt+Space binding that already runs `$PREFIX/bin/toggle-demo` stays pointed there. This installer does not edit that binding, Hyprland, or stock Super+Space.
 
-The helper signals a process only when `/proc/PID/exe` is the installed binary's inode and checksum, the uid is the current user, and the argv is exactly that binary plus `--no-exec`. A layer namespace without that process is not killed and does not start a second copy. `--live`, `--exec`, and `--run-guards` are refused. Rollback moves `current` and `$PREFIX/bin/toggle-demo` to the previous owned version together, or removes both when nothing owned remains.
+The toggle defaults to `--no-exec`. Passing `--safe-apps` explicitly enables only the restricted desktop-app allowlist. The helper signals a process only when `/proc/PID/exe` is the installed binary's inode and checksum, the uid is the current user, and the argv is exactly that binary plus `--no-exec` or `--safe-apps`. A layer namespace without that process is not killed and does not start a second copy. `--live`, `--exec`, and `--run-guards` are refused. Rollback moves `current` and `$PREFIX/bin/toggle-demo` to the previous owned version together, or removes both when nothing owned remains. When rolling back to a version predating this option, also restore the backed-up desktop binding without `--safe-apps`.
 
 ## Float
 

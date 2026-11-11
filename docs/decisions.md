@@ -22,3 +22,9 @@ Record date, authority, choice, reason, and consequence. “Engineering choice�
 - Best web/news/X/profile providers: verify real supported access and freshness during R06; do not assume availability.
 - Whether editable topics, chunk retrieval, or a shared Qdrant index should follow first: use retrieval acceptance evidence from R02.
 - Jordan's ten core values and the relationship to shadetheory.dev branding: require evidence and Jordan's review. The current project principles are not a substitute for that work.
+# 2026-11-08 — R18: prove app launching before expanding retrieval
+
+Jordan's request: typing `fire` should show the top available programs, including Firestorm with its icon and purpose; one Enter opens it. This is now the first product acceptance case.
+
+Engineering choice: use the existing `--safe-apps` allowlist, admitting the installed Firestorm desktop ID and recorded executable with empty arguments. The toggle gains an explicit `--safe-apps` option; its default remains `--no-exec`. This supersedes the local navigation-only binding decision for this requested app flow, without enabling shell commands or guards. Other desktop apps can be discoverable but remain dry-run unless admitted. App search uses deterministic installed metadata, not the fetch planner. Desktop URL/file fields are optional for a bare app launch. Icons use installed assets; missing or unsupported formats have a fallback.
+
